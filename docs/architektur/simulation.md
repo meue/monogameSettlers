@@ -23,7 +23,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   into the part; `Settler.PathIsLeg` → at the end of a leg `World` plans the next. Exact near the target.
   Unreachable command target (sea, other island): nearest reachable point (`PathFinder.NearestReachable`, ring by ring;
   `World.CommandTarget` for soldiers, geologists/scouts/pioneers, priests).
-- `World`/`Settler`: one field per figure, swapping, stepping aside, detours, watchdog pass-through (comment in `World`).
+- `World`/`Settler`: one field per figure, swapping, stepping aside, detours, watchdog pass-through (comment in `World`): freeing the way when blocked
+  (`MoveOffBlocked`) searches stepwise up to radius 48 (12/24/48, clamped to the map size); if it still fails, the `settlerWalledIn` event fires.
   `Settler.StepProgress` in `World.StepUnits`; speed per target field: mountains ×0.8, footpath ×1.2 (`walking` in `production.json`);
   plus soldiers per type `speed` in `military.json` (swordsmen ×1.1, pikemen ×1.05, bowmen ×1); `armor` (pikemen 0.5):
   that much less damage per hit, rounded down, at least 1 (`SoldierStats.Taken`; the AI calculates with `Toughness`).
