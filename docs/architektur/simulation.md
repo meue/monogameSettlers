@@ -3,7 +3,9 @@
 Game logic without MonoGame, fixed tick rate (`World.TicksPerSecond`). AI: [ki.md](ki.md).
 
 **Determinism** (lockstep multiplayer: every machine simulates the same): randomness only via `new Random(… + World.Seed)`, no clock, no threads,
-no `GetHashCode` in the logic; trigonometric functions only via `DeterministicMath` (Sin/Cos/Atan2 from basic arithmetic – `Math.Sin` & co. come from
+no `GetHashCode` in the logic; the client game also draws its own AI character from `World.Seed` (`GameSetup.RandomFor`, `Draw.OwnAiCharacter`) –
+same seed + same data + same build = the same match, including the client-side draw; trigonometric functions only via `DeterministicMath` (Sin/Cos/Atan2
+from basic arithmetic – `Math.Sin` & co. come from
 the platform's C library); basic arithmetic and `Math.Sqrt` are identical everywhere per IEEE. `WorldChecksum.Of` (FNV-1a over 64-bit words, `Parts` per part, over tick, settlers,
 buildings, piles, map, mana) for desync detection; `DeterminismTests` (AI game on `random:4:mirror:11`, 25 min, checksum per minute) runs in the build
 on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
