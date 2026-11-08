@@ -179,8 +179,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
     (`Fighter.PatrolBack`); fights on the way like with a move order, independent attacks continue with the patrol when it ends
     (`EndAttack` keeps `MoveTo`).
   - Combat strength (`CombatStrength`): own land 100%, otherwise a starting value by player count (`startPercent`, measured in the original: 1 → 54%
-    (as there, although pointless), 2 → 50%, 4 → 37%, 8 → 25%, 16 → 14%); plus gold on own land (by land ownership; Egyptians: gold half,
-    gems double), every further percentage point costs according to the combat strength already reached (bands `stepPercent` from 0%,
+    (as there, although pointless), 2 → 50%, 4 → 37%, 8 → 25%, 16 → 14%); plus gold by `BelongsTo` (building piles by owner, loose piles on own land;
+    Egyptians: gold half, gems double), every further percentage point costs according to the combat strength already reached (bands `stepPercent` from 0%,
     `unitsPerPercent`, measured in the original: up to 50% 1.2 bars, from 90% 20; a lower start rises faster), without an upper limit
     (200% = double damage outside; forces the rich to attack). The AI knows all values and evaluates the place of battle.
   - Values: `data/military.json`; territory radii measured from original maps.
