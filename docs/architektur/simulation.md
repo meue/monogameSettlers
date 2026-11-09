@@ -97,7 +97,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
     Idle ones (carriers, soldiers, diggers, builders, geologists, scouts, pioneers, the unemployed) step out of the way
     (after `IdleTicks`; soldiers immediately, every tick, with one field of distance).
   - `Geology`: geologists walk like soldiers (spread over free fields); on mountains they search the vicinity `geologists.searchRadius`
-    (nearest free field, tie random), put up signs with raw material and amount.
+    (nearest free field, tie random), put up signs with raw material and amount. Only carriers that can leave their field are converted (walled-in
+    ones stay carriers).
   - Scouts (`Profession.Scout`, graphic `THIEF`): converted/sent like geologists (`Geology.Convert(…, Profession.Scout)`), never search.
     For the other players a carrier of their own (`Settler.IsRevealedTo`), not attacked until an enemy soldier outside comes within
     `scouts.revealRadius` (10) (`Military.RevealScouts`, every tick); once recognised he stays recognised as long as the player sees him
