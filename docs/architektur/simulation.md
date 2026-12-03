@@ -30,9 +30,10 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   (`Idling`); whoever loses the land under their feet while on a job (`World.IsStranded`) cancels, drops what they are carrying and accepts
   something new only on own land.
 - `Trails`: carriers on a job tread footpaths into grass (`GroundCover.Trail`, after `trailSteps`), they fade after `trailFadeSeconds` (300).
-  Farmland and paths keep one field of distance from everything except grass/levelled ground and from each other (`GameMap.CoverFits`, otherwise the
-  original transitions break). Grain is sown onto paths too and shortens paths all around (`Trails.CutAround`); sowing turns grass within
-  `farmlandRadius` (1) into farmland, as far as it fits and lies in the work area.
+  Farmland and paths keep one field of distance from everything except grass and from each other (`GameMap.CoverFits`, otherwise the
+  original transitions break; paths may touch levelled ground). Grain is sown onto paths too and shortens paths all around (`Trails.CutAround`);
+  likewise onto bare levelled ground (`GameMap.IsBareLevelled`: no blocker), which it turns back on and around the field (`GameMap.Unlevel`);
+  sowing turns grass within `farmlandRadius` (1) into farmland, as far as it fits and lies in the work area.
 - `Buildings/`: definitions from `data/buildings/*.json`.
   - Build-spot check (`CanPlace`, `DoorLeadsOut`, `PlanLevelling`): "seen" via a marker field over the map (`NewSearch`/`See`), no HashSet.
   - `Construction`: levelling (`World.PlanLevelling`, `levelling` in `production.json`): footprint to the average height, ring by ring around it,
@@ -45,6 +46,9 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
     (footprint = grid points covered by the original image, door/piles per the image), loaded before `overrides.json`.
   - `World.RemoveBuilding`: demolition/loss with a dust cloud (`DustClouds`), a share `demolition.payback` of the building material stays on the ground. The land
     of demolished military buildings stays with the player, but unprotected (an enemy military building takes it together with the buildings).
+    Its levelled ground grows back over (`Construction.Fell`/`Regrow`): once a second each bare point at the edge with a chance of
+    1 in `demolition.regrowSeconds` (20; 0 from older saves → 20) – to what it was (`GameMap` remembers non-grass terrain under levelled ground),
+    built-on points drop out. Saves from before: all bare levelled ground surveyed once; levelled ground of an original map otherwise stays.
   - Demolition: the worker keeps profession and tool, takes over the next building of their profession.
 - `Economy/`: goods, piles.
   - A new building pile (construction site, finished) on a loose pile: its goods are put down next to it (`AddPile` → `DropGoods`), not overwritten.
@@ -147,7 +151,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   weapon at a time (as far as the carrier reserve goes, those walking from all barracks count), each is trained at the door or directly beside it.
   Target garrison per type (`ChangeWanted`: new 1 swordsman; never 0, never above the infantry/bow slots; "+" with full infantry slots replaces the
   other infantry kind; surplus ones turn around or come out, never the last one – the replacement swaps at the door). Occupied ones claim land; always
-  their own ground (otherwise a captured tower would fall again immediately).
+  their own ground (otherwise a captured tower would fall again immediately). Finished military buildings keep their ground even while empty
+  (`Military.Covers`/`StandsOn`): they never fall with land taken around them (claim, capture, pioneers), only by own demolition or a war machine.
   - `Move`: target fields around the point first free (nobody stands there, no other soldier sent there), otherwise occupied, then round-robin.
     Soldiers do not walk through someone standing on their target on the last step (watchdog), but stop in front (counts as arrived).
   - `MilitaryCombat`: enemy search via cells (`CellSize` 8) of the fighters at the start of the tick, per player (only cells of enemies searched)
