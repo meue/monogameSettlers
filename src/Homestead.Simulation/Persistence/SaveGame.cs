@@ -108,6 +108,8 @@ public static class SaveSlots
                 total += read;
                 if (total <= MaterializeLimit)
                     chunks.Add(buffer[..read]);
+                else
+                    chunks.Clear();
             }
         }
         LastLoadStreamed = total > MaterializeLimit;
@@ -143,13 +145,15 @@ public static class SaveSlots
     /// </summary>
     private sealed class PayloadStream(GZipStream inner, long length) : Stream
     {
+        private const string ForwardOnlyMessage = "The streamed save payload is forward-only; the reader must not seek or rewind.";
+
         private long _served;
 
         public override bool CanRead => true;
         public override bool CanSeek => true;
         public override bool CanWrite => false;
         public override long Length => length;
-        public override long Position { get => _served; set => throw new NotSupportedException(); }
+        public override long Position { get => _served; set => throw new NotSupportedException(ForwardOnlyMessage); }
 
         public override int Read(byte[] buffer, int offset, int count)
         {
@@ -159,9 +163,9 @@ public static class SaveSlots
         }
 
         public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException(ForwardOnlyMessage);
+        public override void SetLength(long value) => throw new NotSupportedException(ForwardOnlyMessage);
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException(ForwardOnlyMessage);
 
         protected override void Dispose(bool disposing)
         {

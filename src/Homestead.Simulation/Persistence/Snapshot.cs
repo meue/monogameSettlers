@@ -734,10 +734,11 @@ public static partial class Snapshot
         private static void Rehash(object collection)
         {
             var type = collection.GetType();
-            var layout = Probe(HashBaseOf(type) ?? type);
+            var hashBase = HashBaseOf(type) ?? type;
+            var layout = Probe(hashBase);
             if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null
                 || layout.PublicCount is null)
-                throw new SaveIncompatibleException($"The runtime does not expose the internals of {type} needed to restore hash collections.");
+                throw new SaveIncompatibleException($"The runtime does not expose the internals of {hashBase} (via {type}) needed to restore hash collections.");
             var entries = layout.Entries.GetValue(collection) as Array;
             var count = layout.Count.GetValue(collection) as int?;
             if (count is int claimed && (claimed < 0 || claimed > (entries?.Length ?? 0)))

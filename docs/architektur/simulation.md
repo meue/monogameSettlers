@@ -245,8 +245,9 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   as `SaveIncompatibleException`. Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
   `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code. Reading checks every header
   count (types, fields, objects, array length, delegate calls/parameters) against the bytes left of a seekable stream (`SaveSlots.Load`:
-  payloads up to 1 MiB into memory as before, larger ones streamed through a counting pass – nothing retained; the stream reports length
-  and position, the header checks stay exact) – a count that cannot fit throws `InvalidDataException` instead of an OOM; the
+  payloads up to 1 MiB into memory as before, larger ones streamed through a counting pass – at most the first 1 MiB retained while
+  counting, then discarded; the streaming read itself holds one ~80 KB buffer; the stream reports length and position, the header
+  checks stay exact) – a count that cannot fit throws `InvalidDataException` instead of an OOM; the
   divisors are the wire format's exact minima, a format change must revisit them.
   `SaveSlots.Load` recomputes walkability (`GameMap.RefreshWalkable`; docks from earlier builds). Type names resolved without assembly version;
   missing type/method → `SaveIncompatibleException`. `SaveLoadFailure.Of`: kind (incompatible/damaged/unreadable)
