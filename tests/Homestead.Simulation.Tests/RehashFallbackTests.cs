@@ -115,7 +115,18 @@ public class RehashFallbackTests
         var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
         using var stream = new MemoryStream();
         Snapshot.Write(stream, dictionary);
-        var spliced = RenameBucketsToUnsigned(stream.ToArray());
+        var spliced = RenameBucketsTo(stream.ToArray(), "System.UInt32[]");
+        var loaded = Snapshot.Read<Dictionary<string, int>>(new MemoryStream(spliced));
+        AssertRoundTripped(dictionary, loaded);
+    }
+
+    [Fact]
+    public void A_saved_buckets_type_renamed_to_single_is_rescued_without_the_test_hook()
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        var spliced = RenameBucketsTo(stream.ToArray(), "System.Single[]");
         var loaded = Snapshot.Read<Dictionary<string, int>>(new MemoryStream(spliced));
         AssertRoundTripped(dictionary, loaded);
     }
@@ -246,9 +257,10 @@ public class RehashFallbackTests
         return patched;
     }
 
-    /// Renames the root's saved _buckets type from System.Int32[] to System.UInt32[]: the same element width, so
-    /// the raw read stays aligned, and the CLR accepts uint[] for the int[] field (signed/unsigned equivalence).
-    private static byte[] RenameBucketsToUnsigned(byte[] saved)
+    /// Renames the root's saved _buckets type System.Int32[] to <paramref name="newName"/>, which must keep the
+    /// 4-byte element: System.UInt32[] is reduced-type compatible, so the int[] field keeps it; System.Single[]
+    /// is not, so the field drops it — the rebuild rescue; System.UInt64[] would double the raw read width.
+    private static byte[] RenameBucketsTo(byte[] saved, string newName)
     {
         using var stream = new MemoryStream(saved);
         using var input = new BinaryReader(stream);
@@ -259,7 +271,6 @@ public class RehashFallbackTests
         int target = header.Fields[rootType].Single(f => f.Name == name).TypeId;
         string oldName = header.Names[target];
         Assert.Equal(typeof(int[]), Type.GetType(oldName));
-        string newName = oldName.Replace("System.Int32[]", "System.UInt32[]");
 
         int at = header.NameOffsets[target]; // the name's 7-bit length prefix
         int oldLength = Encoding.UTF8.GetByteCount(oldName);

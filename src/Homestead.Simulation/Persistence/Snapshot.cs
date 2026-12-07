@@ -44,7 +44,7 @@ public static partial class Snapshot
     internal static bool ForceRebuild;
 
     private sealed record HashLayout(
-        FieldInfo? Buckets, FieldInfo? Entries, FieldInfo? Count, FieldInfo? FreeCount, FieldInfo? Comparer,
+        FieldInfo? Buckets, FieldInfo? Entries, FieldInfo? Count, FieldInfo? FreeCount, FieldInfo? FreeList, FieldInfo? Comparer,
         FieldInfo? Hash, FieldInfo? Next, FieldInfo? Key, MethodInfo? Clear, MethodInfo? Add,
         PropertyInfo? PublicCount, Func<object, object?[]> Extract);
 
@@ -60,6 +60,7 @@ public static partial class Snapshot
             var entries = type.GetField("_entries", flags);
             var count = type.GetField("_count", flags);
             var freeCount = type.GetField("_freeCount", flags);
+            var freeList = type.GetField("_freeList", flags);
             var comparer = type.GetField("_comparer", flags);
             FieldInfo? hash = null;
             FieldInfo? next = null;
@@ -85,7 +86,7 @@ public static partial class Snapshot
             }
             else if (type.GetGenericTypeDefinition() == typeof(HashSet<>))
                 add = type.GetMethod("Add", new[] { generic[0] });
-            var layout = new HashLayout(buckets, entries, count, freeCount, comparer, hash, next, key, clear, add, publicCount, extract);
+            var layout = new HashLayout(buckets, entries, count, freeCount, freeList, comparer, hash, next, key, clear, add, publicCount, extract);
             HashLayouts[type] = layout;
             return layout;
         }
@@ -773,7 +774,15 @@ public static partial class Snapshot
                 arguments.Add(layout.Extract(item));
             if (expected >= 0 && arguments.Count != expected)
                 throw new InvalidDataException($"A saved hash collection holds {arguments.Count} of {expected} entries.");
-            layout.Clear!.Invoke(collection, null);
+            if (layout.Buckets?.GetValue(collection) is null)
+            {
+                // Clear() Array.Clears the null buckets; the first Add re-initializes storage but not the counters
+                layout.Count!.SetValue(collection, 0);
+                layout.FreeCount?.SetValue(collection, 0);
+                layout.FreeList?.SetValue(collection, -1);
+            }
+            else
+                layout.Clear!.Invoke(collection, null);
             foreach (var argument in arguments)
                 layout.Add!.Invoke(collection, argument); // null or duplicate keys throw, and become Damaged
             int kept = (int)layout.PublicCount!.GetValue(collection)!;

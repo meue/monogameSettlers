@@ -239,7 +239,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   field names – missing ones skipped, new ones: collections/classes with a parameterless constructor empty, non-nullable references without one →
   incompatible, otherwise default value (not the initialiser!); Dictionary/HashSet with their inner structure, hashes recomputed on loading → the game
   continues tick-exact, `SaveTests`). Their layout (`_buckets`/`_entries`/`_count`/`_comparer` and the entry fields) is probed once per closed
-  generic type; a runtime with other internals → rebuild via `Clear` + re-`Add` in slot order (enumeration order preserved, determinism holds);
+  generic type; a runtime with other internals → rebuild via re-`Add` in slot order, clearing via `Clear()` when the buckets array is usable,
+  else a `_count`/`_freeCount`/`_freeList` reset whose first `Add` re-initializes storage (enumeration order preserved, determinism holds);
   `_count` beyond `_entries` → `InvalidDataException` (damaged); only a runtime without `_entries`/`_count`/`Clear`/`Add`/public `Count` fails
   as `SaveIncompatibleException`. Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
   `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code. Reading checks every header
