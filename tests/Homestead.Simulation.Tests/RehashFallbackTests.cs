@@ -8,7 +8,7 @@ namespace Homestead.Simulation.Tests;
 
 public class RehashFallbackTests
 {
-    private const byte TagNull = 0, TagRef = 1, TagBoxed = 2, TagString = 3, TagType = 4;
+    private const byte TagNull = 0, TagRef = 1, TagString = 3, TagType = 4;
     private const byte KindArray = 1, KindDelegate = 2;
     private const string EntriesField = "_entries", CountField = "_count", FreeCountField = "_freeCount", BucketsField = "_buckets";
 
@@ -34,12 +34,38 @@ public class RehashFallbackTests
     }
 
     [Fact]
+    public void A_reset_rebuilt_collection_holding_fewer_entries_than_claimed_fails_as_damaged()
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        var spliced = RenameBucketsTo(stream.ToArray(), "System.Single[]");
+        var patched = CorruptSave(spliced, Corruption.FreeCountMinusOne);
+        var e = Assert.Throws<InvalidDataException>(() => Snapshot.Read(new MemoryStream(patched)));
+        Assert.Equal(SaveProblem.Damaged, SaveLoadFailure.Of(e).Problem);
+        Assert.Matches("^HS-2-[0-9A-F]{4}$", SaveLoadFailure.Of(e).Code);
+    }
+
+    [Fact]
     public void A_rebuilt_collection_keeping_fewer_entries_than_held_fails_as_damaged()
     {
         var set = new HashSet<string> { "a", "b" };
         using var stream = new MemoryStream();
         Snapshot.Write(stream, set);
         AssertRebuiltLoadFailsAsDamaged(CorruptSave(stream.ToArray(), Corruption.SecondEntryValue));
+    }
+
+    [Fact]
+    public void A_reset_rebuilt_collection_keeping_fewer_entries_than_held_fails_as_damaged()
+    {
+        var set = new HashSet<string> { "a", "b" };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, set);
+        var spliced = RenameBucketsTo(stream.ToArray(), "System.Single[]");
+        var patched = CorruptSave(spliced, Corruption.SecondEntryValue);
+        var e = Assert.Throws<InvalidDataException>(() => Snapshot.Read(new MemoryStream(patched)));
+        Assert.Equal(SaveProblem.Damaged, SaveLoadFailure.Of(e).Problem);
+        Assert.Matches("^HS-2-[0-9A-F]{4}$", SaveLoadFailure.Of(e).Code);
     }
 
     [Theory]
@@ -109,6 +135,16 @@ public class RehashFallbackTests
         Assert.Empty(loaded);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_empty_hash_set_with_allocated_capacity_round_trips_through_both_load_paths(bool forceRebuild)
+    {
+        var set = new HashSet<string>(8);
+        var loaded = RoundTrip(set, forceRebuild);
+        Assert.Empty(loaded);
+    }
+
     [Fact]
     public void A_saved_buckets_type_renamed_to_uint32_round_trips()
     {
@@ -129,6 +165,17 @@ public class RehashFallbackTests
         var spliced = RenameBucketsTo(stream.ToArray(), "System.Single[]");
         var loaded = Snapshot.Read<Dictionary<string, int>>(new MemoryStream(spliced));
         AssertRoundTripped(dictionary, loaded);
+    }
+
+    [Fact]
+    public void A_saved_buckets_type_renamed_to_single_is_rescued_for_hash_sets_without_the_test_hook()
+    {
+        var set = new HashSet<string> { "a", "b", "c" };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, set);
+        var spliced = RenameBucketsTo(stream.ToArray(), "System.Single[]");
+        var loaded = Snapshot.Read<HashSet<string>>(new MemoryStream(spliced));
+        AssertRoundTripped(set, loaded);
     }
 
     [Fact]

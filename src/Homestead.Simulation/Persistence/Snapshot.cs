@@ -68,10 +68,10 @@ public static partial class Snapshot
             if (entries is not null)
             {
                 // the field's element type, not the value's: works when the array itself is null
-                var entryFields = entries.FieldType.GetElementType()!.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                hash = entryFields.FirstOrDefault(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
-                next = entryFields.FirstOrDefault(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
-                key = entryFields.FirstOrDefault(f => f.Name is "key" or "Value");
+                var entryFields = entries.FieldType.GetElementType()?.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                hash = entryFields?.FirstOrDefault(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
+                next = entryFields?.FirstOrDefault(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
+                key = entryFields?.FirstOrDefault(f => f.Name is "key" or "Value");
             }
             var clear = type.GetMethod("Clear", Type.EmptyTypes);
             var publicCount = type.GetProperty("Count");
@@ -735,7 +735,7 @@ public static partial class Snapshot
             if (count is int claimed && (claimed < 0 || claimed > (entries?.Length ?? 0)))
                 throw new InvalidDataException($"A saved hash collection claims {claimed} of {entries?.Length ?? 0} entries.");
             var buckets = layout.Buckets?.GetValue(collection) as int[]; // wrong element type or null: unusable
-            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null
+            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null || count is null
                 || layout.Hash is null || layout.Next is null || layout.Key is null)
             {
                 if (buckets is null && count is 0)
