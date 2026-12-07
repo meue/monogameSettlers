@@ -38,6 +38,58 @@ public static partial class Snapshot
 
     private static readonly Dictionary<Type, FieldInfo[]> Layouts = new();
 
+    private static readonly Dictionary<Type, HashLayout> HashLayouts = new();
+
+    /// <summary>Test hook: hash collections load through the rebuild path; harmless if left on during other loads.</summary>
+    internal static bool ForceRebuild;
+
+    private sealed record HashLayout(
+        FieldInfo? Buckets, FieldInfo? Entries, FieldInfo? Count, FieldInfo? FreeCount, FieldInfo? Comparer,
+        FieldInfo? Hash, FieldInfo? Next, FieldInfo? Key, MethodInfo? Clear, MethodInfo? Add,
+        Func<object, object?[]> Extract);
+
+    /// <summary>The internals of one closed hash-collection type of the current runtime, probed once; fields may be missing.</summary>
+    private static HashLayout Probe(Type type)
+    {
+        lock (HashLayouts)
+        {
+            if (HashLayouts.TryGetValue(type, out var known))
+                return known;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var buckets = type.GetField("_buckets", flags);
+            var entries = type.GetField("_entries", flags);
+            var count = type.GetField("_count", flags);
+            var freeCount = type.GetField("_freeCount", flags);
+            var comparer = type.GetField("_comparer", flags);
+            FieldInfo? hash = null;
+            FieldInfo? next = null;
+            FieldInfo? key = null;
+            if (entries is not null)
+            {
+                // the field's element type, not the value's: works when the array itself is null
+                var entryFields = entries.FieldType.GetElementType()!.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                hash = entryFields.FirstOrDefault(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
+                next = entryFields.FirstOrDefault(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
+                key = entryFields.FirstOrDefault(f => f.Name is "key" or "Value");
+            }
+            var clear = type.GetMethod("Clear", Type.EmptyTypes);
+            var generic = type.GetGenericArguments();
+            MethodInfo? add = null;
+            Func<object, object?[]> extract = item => [item];
+            if (type.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                add = type.GetMethod("Add", new[] { generic[0], generic[1] });
+                var pair = typeof(KeyValuePair<,>).MakeGenericType(generic);
+                extract = item => [pair.GetProperty("Key")!.GetValue(item), pair.GetProperty("Value")!.GetValue(item)];
+            }
+            else if (type.GetGenericTypeDefinition() == typeof(HashSet<>))
+                add = type.GetMethod("Add", new[] { generic[0] });
+            var layout = new HashLayout(buckets, entries, count, freeCount, comparer, hash, next, key, clear, add, extract);
+            HashLayouts[type] = layout;
+            return layout;
+        }
+    }
+
     /// <summary>The fields saved for a class or struct: all instance fields up the hierarchy, base first.</summary>
     private static FieldInfo[] LayoutOf(Type type)
     {
@@ -667,26 +719,29 @@ public static partial class Snapshot
         private static bool IsHashed(Type type) =>
             type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Dictionary<,>) || type.GetGenericTypeDefinition() == typeof(HashSet<>));
 
-        /// <summary>
-        /// Computes the hash codes of a dictionary or hash set anew and rebuilds its buckets; the entries keep
-        /// their slots (and so their order), free slots stay free.
-        /// </summary>
+        /// <summary>Recomputes hash codes and bucket chains in place (entries keep their slots and order); on a
+        /// runtime layout the fast path cannot trust, the collection is rebuilt from its entries instead.</summary>
         private static void Rehash(object collection)
         {
             var type = collection.GetType();
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var buckets = (int[]?)type.GetField("_buckets", flags)!.GetValue(collection);
-            if (buckets is null)
+            var layout = Probe(type);
+            if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null)
+                throw new SaveIncompatibleException($"The runtime does not expose the internals of {type} needed to restore hash collections.");
+            var entries = layout.Entries.GetValue(collection) as Array;
+            var count = layout.Count.GetValue(collection) as int?;
+            if (count is int claimed && (claimed < 0 || claimed > (entries?.Length ?? 0)))
+                throw new InvalidDataException($"A saved hash collection claims {claimed} of {entries?.Length ?? 0} entries.");
+            var buckets = layout.Buckets?.GetValue(collection) as int[]; // wrong element type or null: unusable
+            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null || count is null
+                || layout.Hash is null || layout.Next is null || layout.Key is null)
+            {
+                if (buckets is null && count is 0)
+                    return; // the normal empty collection, untouched
+                Rebuild(collection, layout);
                 return;
-            var entries = (Array)type.GetField("_entries", flags)!.GetValue(collection)!;
-            int count = (int)type.GetField("_count", flags)!.GetValue(collection)!;
-            var comparer = type.GetField("_comparer", flags)!.GetValue(collection);
-            var entryType = entries.GetType().GetElementType()!;
-            var entryFields = entryType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            var hashField = entryFields.First(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
-            var nextField = entryFields.First(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
-            var keyField = entryFields.First(f => f.Name is "key" or "Value");
-            var keyType = keyField.FieldType;
+            }
+            var comparer = layout.Comparer?.GetValue(collection);
+            var keyType = layout.Key.FieldType;
             var hashOf = comparer is null ? null
                 : comparer is IEqualityComparer plain ? (Func<object?, int>)(k => k is null ? 0 : plain.GetHashCode(k))
                 : GenericHash(comparer, keyType);
@@ -694,16 +749,33 @@ public static partial class Snapshot
             for (int i = 0; i < count; i++)
             {
                 object entry = entries.GetValue(i)!;
-                if ((int)nextField.GetValue(entry)! < -1)
+                if ((int)layout.Next.GetValue(entry)! < -1)
                     continue; // a free slot
-                var key = keyField.GetValue(entry);
+                var key = layout.Key.GetValue(entry);
                 uint hash = (uint)(hashOf is null ? key!.GetHashCode() : hashOf(key));
                 int bucket = (int)(hash % (uint)buckets.Length);
-                hashField.SetValue(entry, hashField.FieldType == typeof(uint) ? hash : (object)(int)hash);
-                nextField.SetValue(entry, buckets[bucket] - 1);
+                layout.Hash.SetValue(entry, layout.Hash.FieldType == typeof(uint) ? hash : (object)(int)hash);
+                layout.Next.SetValue(entry, buckets[bucket] - 1);
                 entries.SetValue(entry, i);
                 buckets[bucket] = i + 1;
             }
+        }
+
+        private static void Rebuild(object collection, HashLayout layout)
+        {
+            var expected = -1;
+            if (layout.Count!.GetValue(collection) is int count && layout.FreeCount?.GetValue(collection) is int free)
+                expected = count - free;
+            var arguments = new List<object?[]>();
+            foreach (var item in (IEnumerable)collection) // slot order; buckets are never consulted
+                arguments.Add(layout.Extract(item));
+            if (expected >= 0 && arguments.Count != expected)
+                throw new InvalidDataException($"A saved hash collection holds {arguments.Count} of {expected} entries.");
+            layout.Clear!.Invoke(collection, null);
+            foreach (var argument in arguments)
+                layout.Add!.Invoke(collection, argument); // null or duplicate keys throw, and become Damaged
+            if (((ICollection)collection).Count != arguments.Count)
+                throw new InvalidDataException($"A rebuilt hash collection kept {((ICollection)collection).Count} of {arguments.Count} entries.");
         }
 
         private static Func<object?, int> GenericHash(object comparer, Type keyType)
