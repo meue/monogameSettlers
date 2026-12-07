@@ -46,7 +46,7 @@ public static partial class Snapshot
     private sealed record HashLayout(
         FieldInfo? Buckets, FieldInfo? Entries, FieldInfo? Count, FieldInfo? FreeCount, FieldInfo? Comparer,
         FieldInfo? Hash, FieldInfo? Next, FieldInfo? Key, MethodInfo? Clear, MethodInfo? Add,
-        Func<object, object?[]> Extract);
+        PropertyInfo? PublicCount, Func<object, object?[]> Extract);
 
     /// <summary>The internals of one closed hash-collection type of the current runtime, probed once; fields may be missing.</summary>
     private static HashLayout Probe(Type type)
@@ -73,6 +73,7 @@ public static partial class Snapshot
                 key = entryFields.FirstOrDefault(f => f.Name is "key" or "Value");
             }
             var clear = type.GetMethod("Clear", Type.EmptyTypes);
+            var publicCount = type.GetProperty("Count");
             var generic = type.GetGenericArguments();
             MethodInfo? add = null;
             Func<object, object?[]> extract = item => [item];
@@ -84,7 +85,7 @@ public static partial class Snapshot
             }
             else if (type.GetGenericTypeDefinition() == typeof(HashSet<>))
                 add = type.GetMethod("Add", new[] { generic[0] });
-            var layout = new HashLayout(buckets, entries, count, freeCount, comparer, hash, next, key, clear, add, extract);
+            var layout = new HashLayout(buckets, entries, count, freeCount, comparer, hash, next, key, clear, add, publicCount, extract);
             HashLayouts[type] = layout;
             return layout;
         }
@@ -725,7 +726,8 @@ public static partial class Snapshot
         {
             var type = collection.GetType();
             var layout = Probe(type);
-            if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null)
+            if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null
+                || layout.PublicCount is null)
                 throw new SaveIncompatibleException($"The runtime does not expose the internals of {type} needed to restore hash collections.");
             var entries = layout.Entries.GetValue(collection) as Array;
             var count = layout.Count.GetValue(collection) as int?;
@@ -774,8 +776,9 @@ public static partial class Snapshot
             layout.Clear!.Invoke(collection, null);
             foreach (var argument in arguments)
                 layout.Add!.Invoke(collection, argument); // null or duplicate keys throw, and become Damaged
-            if (((ICollection)collection).Count != arguments.Count)
-                throw new InvalidDataException($"A rebuilt hash collection kept {((ICollection)collection).Count} of {arguments.Count} entries.");
+            int kept = (int)layout.PublicCount!.GetValue(collection)!;
+            if (kept != arguments.Count)
+                throw new InvalidDataException($"A rebuilt hash collection kept {kept} of {arguments.Count} entries.");
         }
 
         private static Func<object?, int> GenericHash(object comparer, Type keyType)
