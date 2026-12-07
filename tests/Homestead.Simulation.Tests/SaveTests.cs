@@ -6,6 +6,7 @@ using Homestead.Simulation.Persistence;
 
 namespace Homestead.Simulation.Tests;
 
+[Collection("SaveSlots")]
 public class SaveTests
 {
     [Fact]

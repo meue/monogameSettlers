@@ -90,8 +90,11 @@ public static class SaveSlots
         using var file = File.OpenRead(PathOf(slot));
         ReadHeader(new BinaryReader(file));
         using var compressed = new GZipStream(file, CompressionMode.Decompress);
-        using var buffered = new BufferedStream(compressed, 1 << 16);
-        var game = Snapshot.Read<SaveGame>(buffered);
+        // Seekable, so the reader can check header counts against the bytes left.
+        using var decompressed = new MemoryStream();
+        compressed.CopyTo(decompressed);
+        decompressed.Position = 0;
+        var game = Snapshot.Read<SaveGame>(decompressed);
         // Walkability is derived: a game saved by a build with other rules (e.g. before piers could be walked on) follows these.
         game.World.Map?.RefreshWalkable();
         game.World.Magic.FollowRules();

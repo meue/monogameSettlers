@@ -16,7 +16,9 @@ namespace Homestead.Simulation.Persistence;
 /// <para>Format: a type table (name and, for classes and structs, the fields by name with their types),
 /// an object table (type and shape of every object: array length, delegate targets), then the contents.
 /// Reading creates every object first and fills them after, so references in any direction work. Fields are
-/// matched by name: a field that is gone is skipped, a new one keeps its default.</para>
+/// matched by name: a field that is gone is skipped, a new one keeps its default. Header counts are
+/// validated against the remaining bytes on seekable streams, which <see cref="SaveSlots.Load"/> always
+/// provides.</para>
 /// <para>Hash-based collections (<see cref="Dictionary{TKey,TValue}"/>, <see cref="HashSet{T}"/>) are saved
 /// with their inner layout (order and free slots), and only their hash codes are computed anew – those of
 /// strings and objects differ from process to process – so they enumerate in the same order as before.</para>
@@ -375,7 +377,7 @@ public static partial class Snapshot
 
         public object Run()
         {
-            int typeCount = _input.ReadInt32();
+            int typeCount = ReadCount(3, "type count");
             _types = new SavedType[typeCount];
             for (int i = 0; i < typeCount; i++)
             {
@@ -385,7 +387,7 @@ public static partial class Snapshot
                 (string, int)[]? fields = null;
                 if (_input.ReadBoolean())
                 {
-                    fields = new (string, int)[_input.ReadInt32()];
+                    fields = new (string, int)[ReadCount(6, "field count")];
                     for (int f = 0; f < fields.Length; f++)
                         fields[f] = (_input.ReadString(), _input.ReadInt32());
                 }
@@ -393,7 +395,7 @@ public static partial class Snapshot
             }
 
             // Every object, empty; delegates once their targets exist.
-            int objectCount = _input.ReadInt32();
+            int objectCount = ReadCount(5, "object count");
             _objects = new object?[objectCount];
             var delegates = new List<(int Id, Type Type, List<MethodInfo> Methods)>();
             for (int id = 0; id < objectCount; id++)
@@ -403,16 +405,16 @@ public static partial class Snapshot
                 switch (kind)
                 {
                     case KindArray:
-                        _objects[id] = Array.CreateInstance(type.GetElementType()!, _input.ReadInt32());
+                        _objects[id] = Array.CreateInstance(type.GetElementType()!, ReadCount(1, "array length"));
                         break;
                     case KindDelegate:
-                        int calls = _input.ReadInt32();
+                        int calls = ReadCount(11, "delegate call count");
                         var methods = new List<MethodInfo>();
                         for (int c = 0; c < calls; c++)
                         {
                             var declaring = Resolve(_input.ReadInt32());
                             string name = _input.ReadString();
-                            var parameters = new Type[_input.ReadInt32()];
+                            var parameters = new Type[ReadCount(4, "delegate parameter count")];
                             for (int p = 0; p < parameters.Length; p++)
                                 parameters[p] = Resolve(_input.ReadInt32());
                             bool isStatic = _input.ReadBoolean();
@@ -451,6 +453,19 @@ public static partial class Snapshot
             foreach (var collection in hashed)
                 Rehash(collection);
             return root!;
+        }
+
+        /// <summary>A count that cannot fit into the bytes left cannot come from a save we wrote: fail instead of allocating.</summary>
+        private int ReadCount(int minBytesEach, string what)
+        {
+            int count = _input.ReadInt32();
+            var stream = _input.BaseStream;
+            long remaining = stream.CanSeek ? stream.Length - stream.Position : -1;
+            if (count < 0 || (remaining >= 0 && (long)count * minBytesEach > remaining))
+                throw new InvalidDataException(remaining >= 0
+                    ? $"Implausible {what} {count} for the remaining {remaining} bytes."
+                    : $"Implausible {what} {count}.");
+            return count;
         }
 
         [GeneratedRegex(@", (Version|Culture|PublicKeyToken)=[^,\]]*")]
