@@ -40,7 +40,7 @@ public static partial class Snapshot
 
     private static readonly Dictionary<Type, HashLayout> HashLayouts = new();
 
-    /// <summary>Test hook: hash collections load through the rebuild path; harmless if left on during other loads.</summary>
+    /// <summary>Test hook: hash collections load through the rebuild path (an untouched empty one still short-circuits); harmless if left on during other loads.</summary>
     internal static bool ForceRebuild;
 
     private sealed record HashLayout(
@@ -734,7 +734,7 @@ public static partial class Snapshot
             if (count is int claimed && (claimed < 0 || claimed > (entries?.Length ?? 0)))
                 throw new InvalidDataException($"A saved hash collection claims {claimed} of {entries?.Length ?? 0} entries.");
             var buckets = layout.Buckets?.GetValue(collection) as int[]; // wrong element type or null: unusable
-            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null || count is null
+            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null
                 || layout.Hash is null || layout.Next is null || layout.Key is null)
             {
                 if (buckets is null && count is 0)

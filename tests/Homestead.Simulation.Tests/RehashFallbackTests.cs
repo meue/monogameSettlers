@@ -10,7 +10,7 @@ public class RehashFallbackTests
 {
     private const byte TagNull = 0, TagRef = 1, TagBoxed = 2, TagString = 3, TagType = 4;
     private const byte KindArray = 1, KindDelegate = 2;
-    private const string EntriesField = "_entries", CountField = "_count";
+    private const string EntriesField = "_entries", CountField = "_count", FreeCountField = "_freeCount", BucketsField = "_buckets";
 
     [Fact]
     public void A_collection_count_beyond_the_entries_fails_as_damaged()
@@ -18,10 +18,28 @@ public class RehashFallbackTests
         var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
         using var stream = new MemoryStream();
         Snapshot.Write(stream, dictionary);
-        var patched = CorruptCount(stream.ToArray());
+        var patched = CorruptSave(stream.ToArray(), Corruption.CountBeyondEntries);
         var e = Assert.Throws<InvalidDataException>(() => Snapshot.Read(new MemoryStream(patched)));
         Assert.Equal(SaveProblem.Damaged, SaveLoadFailure.Of(e).Problem);
         Assert.Matches("^HS-2-[0-9A-F]{4}$", SaveLoadFailure.Of(e).Code);
+    }
+
+    [Fact]
+    public void A_rebuilt_collection_holding_fewer_entries_than_claimed_fails_as_damaged()
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        AssertRebuiltLoadFailsAsDamaged(CorruptSave(stream.ToArray(), Corruption.FreeCountMinusOne));
+    }
+
+    [Fact]
+    public void A_rebuilt_collection_keeping_fewer_entries_than_held_fails_as_damaged()
+    {
+        var set = new HashSet<string> { "a", "b" };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, set);
+        AssertRebuiltLoadFailsAsDamaged(CorruptSave(stream.ToArray(), Corruption.SecondEntryValue));
     }
 
     [Theory]
@@ -59,6 +77,47 @@ public class RehashFallbackTests
         var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3, ["d"] = 4, ["e"] = 5 };
         dictionary.Remove("c"); // leaves a free slot between the entries
         AssertRoundTripped(dictionary, RoundTrip(dictionary, forceRebuild));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_empty_dictionary_round_trips_through_both_load_paths(bool forceRebuild)
+    {
+        var dictionary = new Dictionary<string, int>();
+        var loaded = RoundTrip(dictionary, forceRebuild);
+        Assert.Empty(loaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_empty_hash_set_round_trips_through_both_load_paths(bool forceRebuild)
+    {
+        var set = new HashSet<string>();
+        var loaded = RoundTrip(set, forceRebuild);
+        Assert.Empty(loaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_empty_dictionary_with_allocated_capacity_round_trips_through_both_load_paths(bool forceRebuild)
+    {
+        var dictionary = new Dictionary<string, int>(8);
+        var loaded = RoundTrip(dictionary, forceRebuild);
+        Assert.Empty(loaded);
+    }
+
+    [Fact]
+    public void A_saved_buckets_type_renamed_to_uint32_round_trips()
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        var spliced = RenameBucketsToUnsigned(stream.ToArray());
+        var loaded = Snapshot.Read<Dictionary<string, int>>(new MemoryStream(spliced));
+        AssertRoundTripped(dictionary, loaded);
     }
 
     [Fact]
@@ -108,26 +167,136 @@ public class RehashFallbackTests
         Assert.Equal(expected.Count, loaded.Count);
         Assert.Equal(expected.ToArray(), loaded.ToArray()); // xunit compares sets unordered: arrays compare in order
         foreach (var item in expected)
-            Assert.True(loaded.Contains(item));
+            Assert.Contains(item, loaded);
     }
 
-    /// Rewrites the root's _count to one past its entries array, walking the save exactly as the reader does.
-    private static byte[] CorruptCount(byte[] saved)
+    /// Loads the corrupted save through the rebuild path and asserts it fails as damaged data.
+    private static void AssertRebuiltLoadFailsAsDamaged(byte[] patched)
+    {
+        Snapshot.ForceRebuild = true;
+        try
+        {
+            var e = Assert.Throws<InvalidDataException>(() => Snapshot.Read(new MemoryStream(patched)));
+            Assert.Equal(SaveProblem.Damaged, SaveLoadFailure.Of(e).Problem);
+            Assert.Matches("^HS-2-[0-9A-F]{4}$", SaveLoadFailure.Of(e).Code);
+        }
+        finally { Snapshot.ForceRebuild = false; }
+    }
+
+    /// What <see cref="CorruptSave"/> rewrites: the root's _count to one past its entries array, its
+    /// _freeCount to minus one, or the second entry's value "b" to "a".
+    private enum Corruption { CountBeyondEntries, FreeCountMinusOne, SecondEntryValue }
+
+    /// Rewrites the save as <paramref name="how"/> picks, walking it exactly as the reader does.
+    private static byte[] CorruptSave(byte[] saved, Corruption how)
     {
         using var stream = new MemoryStream(saved);
         using var input = new BinaryReader(stream);
+        var header = ReadHeader(input);
+        var patched = (byte[])saved.Clone();
+        int bucketsId = -1, entriesId = -1;
+        foreach (var field in FieldsOf(header.RootType))
+        {
+            if (field.FieldType.IsValueType)
+            {
+                if (field.Name == CountField && how == Corruption.CountBeyondEntries)
+                {
+                    BitConverter.GetBytes(header.Lengths[entriesId] + 1).CopyTo(patched, (int)stream.Position);
+                    return patched;
+                }
+                if (field.Name == FreeCountField && how == Corruption.FreeCountMinusOne)
+                {
+                    BitConverter.GetBytes(-1).CopyTo(patched, (int)stream.Position);
+                    return patched;
+                }
+                SkipFixed(field.FieldType, input);
+                continue;
+            }
+            byte tag = input.ReadByte(); // a reference field: tagged
+            if (tag == TagNull)
+                continue;
+            if (tag == TagString)
+            {
+                input.ReadString();
+                continue;
+            }
+            if (tag is not (TagRef or TagType))
+                throw new InvalidDataException($"Unexpected tag {tag} for {field.Name}.");
+            int referenced = input.ReadInt32();
+            if (field.Name == BucketsField)
+                bucketsId = referenced;
+            else if (field.Name == EntriesField)
+                entriesId = referenced;
+        }
+        if (how == Corruption.CountBeyondEntries)
+            throw new InvalidDataException($"{header.RootType} has no {CountField} field.");
+        if (how == Corruption.FreeCountMinusOne)
+            throw new InvalidDataException($"{header.RootType} has no {FreeCountField} field.");
+        if (entriesId < 1)
+            throw new InvalidDataException($"{header.RootType} has no {EntriesField} array.");
+        for (int id = 1; id < entriesId; id++)
+        {
+            if (id != bucketsId)
+                throw new InvalidDataException($"{header.Names[header.TypeIds[id]]} sits between the root and its entries.");
+            var element = header.Element(bucketsId);
+            for (int i = 0; i < header.Lengths[bucketsId]; i++)
+                SkipFixed(element, input);
+        }
+        PatchSecondEntryValue(patched, input, header.Element(entriesId), header.Lengths[entriesId]);
+        return patched;
+    }
+
+    /// Renames the root's saved _buckets type from System.Int32[] to System.UInt32[]: the same element width, so
+    /// the raw read stays aligned, and the CLR accepts uint[] for the int[] field (signed/unsigned equivalence).
+    private static byte[] RenameBucketsToUnsigned(byte[] saved)
+    {
+        using var stream = new MemoryStream(saved);
+        using var input = new BinaryReader(stream);
+        var header = ReadHeader(input);
+        var buckets = FieldsOf(header.RootType).Single(f => f.Name == BucketsField);
+        string name = buckets.DeclaringType!.Name + "." + buckets.Name;
+        int rootType = header.TypeIds[0]; // the root object is id 0
+        int target = header.Fields[rootType].Single(f => f.Name == name).TypeId;
+        string oldName = header.Names[target];
+        Assert.Equal(typeof(int[]), Type.GetType(oldName));
+        string newName = oldName.Replace("System.Int32[]", "System.UInt32[]");
+
+        int at = header.NameOffsets[target]; // the name's 7-bit length prefix
+        int oldLength = Encoding.UTF8.GetByteCount(oldName);
+        Assert.Equal(oldLength, saved[at]); // a 1-byte prefix: the name fits in 127 bytes
+        byte[] nameBytes = Encoding.UTF8.GetBytes(newName);
+        Assert.True(nameBytes.Length < 128);
+        using var patched = new MemoryStream();
+        patched.Write(saved, 0, at);
+        patched.WriteByte((byte)nameBytes.Length);
+        patched.Write(nameBytes);
+        patched.Write(saved, at + 1 + oldLength, saved.Length - at - 1 - oldLength);
+        return patched.ToArray();
+    }
+
+    /// The header of a save: the type names (each with its byte offset and saved field list), each object's
+    /// type id and array length, and the root type.
+    private sealed record SaveHeader(string[] Names, int[] NameOffsets, (string Name, int TypeId)[][] Fields, int[] TypeIds, int[] Lengths, Type RootType)
+    {
+        public Type Element(int id) => Type.GetType(Names[TypeIds[id]])!.GetElementType()!;
+    }
+
+    /// Reads the type table, the object table and the root reference; the stream is left at the root's contents.
+    private static SaveHeader ReadHeader(BinaryReader input)
+    {
         var names = new string[input.ReadInt32()]; // type table
+        var offsets = new int[names.Length];
+        var fields = new (string, int)[names.Length][];
         for (int t = 0; t < names.Length; t++)
         {
+            offsets[t] = (int)input.BaseStream.Position; // the entry name's 7-bit length prefix
             names[t] = input.ReadString();
             if (!input.ReadBoolean())
                 continue;
-            int fields = input.ReadInt32();
-            for (int f = 0; f < fields; f++)
-            {
-                input.ReadString();
-                input.ReadInt32();
-            }
+            var entryFields = new (string, int)[input.ReadInt32()];
+            for (int f = 0; f < entryFields.Length; f++)
+                entryFields[f] = (input.ReadString(), input.ReadInt32());
+            fields[t] = entryFields;
         }
         int objects = input.ReadInt32(); // object table
         var typeIds = new int[objects];
@@ -154,39 +323,49 @@ public class RehashFallbackTests
         }
         if (input.ReadByte() != TagRef) // the root: a reference to the first object
             throw new InvalidDataException("The root is not a reference.");
-        var rootType = Type.GetType(names[typeIds[input.ReadInt32()]])!;
-        var patched = (byte[])saved.Clone();
-        int entriesId = -1;
-        foreach (var field in FieldsOf(rootType))
-        {
-            if (field.FieldType.IsValueType)
+        return new SaveHeader(names, offsets, fields, typeIds, lengths, Type.GetType(names[typeIds[input.ReadInt32()]])!);
+    }
+
+    /// Rewrites the second entry's inline string value "b" to "a", walking the entries as the reader does.
+    private static void PatchSecondEntryValue(byte[] patched, BinaryReader input, Type entryType, int length)
+    {
+        var fields = FieldsOf(entryType).ToArray();
+        for (int element = 0; element < length; element++)
+            foreach (var field in fields)
             {
-                int size = WireSize(field.FieldType);
-                if (size < 0)
-                    throw new NotSupportedException($"{field.FieldType} is not fixed-width.");
-                if (field.Name == CountField)
+                if (field.FieldType.IsValueType)
                 {
-                    BitConverter.GetBytes(lengths[entriesId] + 1).CopyTo(patched, (int)stream.Position);
-                    return patched;
+                    SkipFixed(field.FieldType, input);
+                    continue;
                 }
-                input.ReadBytes(size);
-                continue;
+                byte tag = input.ReadByte();
+                if (tag == TagNull)
+                    continue;
+                if (tag == TagString)
+                {
+                    int before = (int)input.BaseStream.Position;
+                    string text = input.ReadString();
+                    if (element == 1 && field.FieldType == typeof(string))
+                    {
+                        if (text != "b")
+                            throw new InvalidDataException($"The second entry's value reads {text}, not b.");
+                        patched[before + 1] = (byte)'a'; // a 1-char string: one prefix byte, then the text
+                    }
+                    continue;
+                }
+                if (tag is not (TagRef or TagType))
+                    throw new InvalidDataException($"Unexpected tag {tag} for {field.Name}.");
+                input.ReadInt32();
             }
-            byte tag = input.ReadByte(); // a reference field: tagged
-            if (tag == TagNull)
-                continue;
-            if (tag == TagString)
-            {
-                input.ReadString();
-                continue;
-            }
-            if (tag is not (TagRef or TagType))
-                throw new InvalidDataException($"Unexpected tag {tag} for {field.Name}.");
-            int referenced = input.ReadInt32();
-            if (field.Name == EntriesField)
-                entriesId = referenced;
-        }
-        throw new InvalidDataException($"{rootType} has no {CountField} field.");
+    }
+
+    /// Skips one fixed-width value on the wire.
+    private static void SkipFixed(Type type, BinaryReader input)
+    {
+        int size = WireSize(type);
+        if (size < 0)
+            throw new NotSupportedException($"{type} is not fixed-width.");
+        input.ReadBytes(size);
     }
 
     private static IEnumerable<FieldInfo> FieldsOf(Type type)
@@ -194,8 +373,10 @@ public class RehashFallbackTests
         var chain = new Stack<Type>();
         for (var t = type; t is not null && t != typeof(object) && t != typeof(ValueType); t = t.BaseType)
             chain.Push(t);
+#pragma warning disable SYSLIB0050
         return chain.SelectMany(t => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             .Where(f => !f.IsNotSerialized);
+#pragma warning restore SYSLIB0050
     }
 
     /// Fixed-width bytes on the wire, enums by their underlying type; -1 for anything the tagged path takes.
