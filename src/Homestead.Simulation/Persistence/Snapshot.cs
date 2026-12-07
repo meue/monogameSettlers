@@ -718,15 +718,23 @@ public static partial class Snapshot
             ReadFields(obj, obj.GetType());
         }
 
-        private static bool IsHashed(Type type) =>
-            type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Dictionary<,>) || type.GetGenericTypeDefinition() == typeof(HashSet<>));
+        /// <summary>The closed generic hash collection a type derives from, or null: a subclass resolves to its base.</summary>
+        private static Type? HashBaseOf(Type type)
+        {
+            for (var t = type; t is not null; t = t.BaseType)
+                if (t.IsGenericType && (t.GetGenericTypeDefinition() == typeof(Dictionary<,>) || t.GetGenericTypeDefinition() == typeof(HashSet<>)))
+                    return t;
+            return null;
+        }
+
+        private static bool IsHashed(Type type) => HashBaseOf(type) is not null;
 
         /// <summary>Recomputes hash codes and bucket chains in place (entries keep their slots and order); on a
         /// runtime layout the fast path cannot trust, the collection is rebuilt from its entries instead.</summary>
         private static void Rehash(object collection)
         {
             var type = collection.GetType();
-            var layout = Probe(type);
+            var layout = Probe(HashBaseOf(type) ?? type);
             if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null
                 || layout.PublicCount is null)
                 throw new SaveIncompatibleException($"The runtime does not expose the internals of {type} needed to restore hash collections.");

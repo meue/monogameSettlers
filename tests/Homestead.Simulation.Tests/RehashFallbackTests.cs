@@ -10,7 +10,7 @@ public class RehashFallbackTests
 {
     private const byte TagNull = 0, TagRef = 1, TagString = 3, TagType = 4;
     private const byte KindArray = 1, KindDelegate = 2;
-    private const string EntriesField = "_entries", CountField = "_count", FreeCountField = "_freeCount", BucketsField = "_buckets";
+    private const string EntriesField = "_entries", CountField = "_count", FreeCountField = "_freeCount", BucketsField = "_buckets", HashCodeField = "hashCode";
 
     [Fact]
     public void A_collection_count_beyond_the_entries_fails_as_damaged()
@@ -179,6 +179,43 @@ public class RehashFallbackTests
     }
 
     [Fact]
+    public void A_dictionary_subclass_with_a_tampered_entry_hash_is_restored()
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        var spliced = RenameRootTypeTo(stream.ToArray(), typeof(RenamedDictionary));
+        var patched = CorruptSave(spliced, Corruption.FirstEntryHashCode);
+        var loaded = Snapshot.Read<RenamedDictionary>(new MemoryStream(patched));
+        AssertRoundTripped(dictionary, loaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_dictionary_subclass_round_trips_through_both_load_paths(bool forceRebuild)
+    {
+        var dictionary = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2, ["c"] = 3 };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, dictionary);
+        var spliced = RenameRootTypeTo(stream.ToArray(), typeof(RenamedDictionary));
+        Snapshot.ForceRebuild = forceRebuild;
+        try { var loaded = Snapshot.Read<RenamedDictionary>(new MemoryStream(spliced)); AssertRoundTripped(dictionary, loaded); }
+        finally { Snapshot.ForceRebuild = false; }
+    }
+
+    [Fact]
+    public void A_hash_set_subclass_round_trips()
+    {
+        var set = new HashSet<string> { "a", "b", "c" };
+        using var stream = new MemoryStream();
+        Snapshot.Write(stream, set);
+        var spliced = RenameRootTypeTo(stream.ToArray(), typeof(RenamedSet));
+        var loaded = Snapshot.Read<RenamedSet>(new MemoryStream(spliced));
+        AssertRoundTripped(set, loaded);
+    }
+
+    [Fact]
     public void A_world_loaded_through_the_rebuild_path_goes_on_like_the_saved_one()
     {
         var world = NewGame();
@@ -242,8 +279,8 @@ public class RehashFallbackTests
     }
 
     /// What <see cref="CorruptSave"/> rewrites: the root's _count to one past its entries array, its
-    /// _freeCount to minus one, or the second entry's value "b" to "a".
-    private enum Corruption { CountBeyondEntries, FreeCountMinusOne, SecondEntryValue }
+    /// _freeCount to minus one, the second entry's value "b" to "a", or the first entry's hashCode to XOR 1.
+    private enum Corruption { CountBeyondEntries, FreeCountMinusOne, SecondEntryValue, FirstEntryHashCode }
 
     /// Rewrites the save as <paramref name="how"/> picks, walking it exactly as the reader does.
     private static byte[] CorruptSave(byte[] saved, Corruption how)
@@ -300,7 +337,10 @@ public class RehashFallbackTests
             for (int i = 0; i < header.Lengths[bucketsId]; i++)
                 SkipFixed(element, input);
         }
-        PatchSecondEntryValue(patched, input, header.Element(entriesId), header.Lengths[entriesId]);
+        if (how == Corruption.FirstEntryHashCode)
+            PatchFirstEntryHashCode(patched, input, header.Element(entriesId), header.Lengths[entriesId]);
+        else
+            PatchSecondEntryValue(patched, input, header.Element(entriesId), header.Lengths[entriesId]);
         return patched;
     }
 
@@ -329,6 +369,38 @@ public class RehashFallbackTests
         patched.WriteByte((byte)nameBytes.Length);
         patched.Write(nameBytes);
         patched.Write(saved, at + 1 + oldLength, saved.Length - at - 1 - oldLength);
+        return patched.ToArray();
+    }
+
+    /// <summary>Splices the root's own type-table entry name to <paramref name="newType"/>: the writer's assembly
+    /// gate refuses test-assembly types, so a hash-collection subclass is faked by renaming the saved root. The
+    /// saved AssemblyQualifiedName exceeds 127 bytes (a multi-byte 7-bit prefix, decoded here); the short
+    /// "FullName, AssemblyName" form fits one byte and resolves in-process.</summary>
+    private static byte[] RenameRootTypeTo(byte[] saved, Type newType)
+    {
+        using var stream = new MemoryStream(saved);
+        using var input = new BinaryReader(stream);
+        var header = ReadHeader(input);
+        int entry = header.TypeIds[0]; // the root object is id 0
+        int at = header.NameOffsets[entry]; // the name's 7-bit length prefix
+        string oldName = header.Names[entry];
+        int prefix = 0, oldBytes = 0;
+        for (int shift = 0; ; shift += 7)
+        {
+            byte b = saved[at + prefix++];
+            oldBytes |= (b & 0x7F) << shift;
+            if ((b & 0x80) == 0)
+                break;
+        }
+        Assert.Equal(Encoding.UTF8.GetByteCount(oldName), oldBytes);
+        string name = newType.FullName + ", " + newType.Assembly.GetName().Name;
+        byte[] nameBytes = Encoding.UTF8.GetBytes(name);
+        Assert.True(nameBytes.Length < 128);
+        using var patched = new MemoryStream();
+        patched.Write(saved, 0, at);
+        patched.WriteByte((byte)nameBytes.Length);
+        patched.Write(nameBytes);
+        patched.Write(saved, at + prefix + oldBytes, saved.Length - at - prefix - oldBytes);
         return patched.ToArray();
     }
 
@@ -417,6 +489,38 @@ public class RehashFallbackTests
             }
     }
 
+    /// Patches the first entry's leading hashCode by XOR 1: a wrong-but-plausible hash, as another process would leave behind.
+    private static void PatchFirstEntryHashCode(byte[] patched, BinaryReader input, Type entryType, int length)
+    {
+        var fields = FieldsOf(entryType).ToArray();
+        for (int element = 0; element < length; element++)
+            foreach (var field in fields)
+            {
+                if (field.FieldType.IsValueType)
+                {
+                    if (element == 0 && field.Name == HashCodeField)
+                    {
+                        int at = (int)input.BaseStream.Position;
+                        BitConverter.GetBytes(input.ReadUInt32() ^ 1).CopyTo(patched, at);
+                        continue;
+                    }
+                    SkipFixed(field.FieldType, input);
+                    continue;
+                }
+                byte tag = input.ReadByte();
+                if (tag == TagNull)
+                    continue;
+                if (tag == TagString)
+                {
+                    input.ReadString();
+                    continue;
+                }
+                if (tag is not (TagRef or TagType))
+                    throw new InvalidDataException($"Unexpected tag {tag} for {field.Name}.");
+                input.ReadInt32();
+            }
+    }
+
     /// Skips one fixed-width value on the wire.
     private static void SkipFixed(Type type, BinaryReader input)
     {
@@ -491,3 +595,9 @@ public class RehashFallbackTests
         return text.ToString();
     }
 }
+
+/// <summary>Renamed-to targets of the type-table splices: the writer's assembly gate refuses test-assembly types, so subclass saves are faked by renaming the root.</summary>
+internal sealed class RenamedDictionary : Dictionary<string, int> { }
+
+/// <summary>Renamed-to target of the type-table splices, like <see cref="RenamedDictionary"/>.</summary>
+internal sealed class RenamedSet : HashSet<string> { }
