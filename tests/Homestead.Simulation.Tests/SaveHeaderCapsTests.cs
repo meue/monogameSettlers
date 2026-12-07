@@ -128,6 +128,40 @@ public class SaveHeaderCapsTests
             }
             var e = Assert.Throws<InvalidDataException>(() => SaveSlots.Load(0));
             AssertDamaged(e);
+            Assert.False(SaveSlots.LastLoadStreamed);
+        }
+        finally
+        {
+            Directory.Delete(SaveSlots.Directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_hostile_count_over_the_materialize_limit_stays_damaged_on_the_streaming_path()
+    {
+        SaveSlots.Directory = Path.Combine(Path.GetTempPath(), "homestead-save-caps-" + Guid.NewGuid());
+        try
+        {
+            Directory.CreateDirectory(SaveSlots.Directory);
+            using (var file = File.Create(SaveSlots.PathOf(0)))
+            {
+                var header = new BinaryWriter(file);
+                header.Write("HSAV");
+                header.Write(1);
+                header.Write("""{"Map":"x","People":"Roman","SavedAt":"2026-10-16T22:30:00","Tick":5}""");
+                header.Flush();
+                using var compressed = new GZipStream(file, CompressionLevel.Fastest, leaveOpen: true);
+                Stream(w =>
+                {
+                    w.Write(0);
+                    w.Write(int.MaxValue);
+                    // The count is rejected long before the padding; gzip squeezes it to kilobytes on disk.
+                    w.Write(new byte[(int)SaveSlots.MaterializeLimit + 65536]);
+                }).CopyTo(compressed);
+            }
+            var e = Assert.Throws<InvalidDataException>(() => SaveSlots.Load(0));
+            AssertDamaged(e);
+            Assert.True(SaveSlots.LastLoadStreamed);
         }
         finally
         {

@@ -17,8 +17,8 @@ namespace Homestead.Simulation.Persistence;
 /// an object table (type and shape of every object: array length, delegate targets), then the contents.
 /// Reading creates every object first and fills them after, so references in any direction work. Fields are
 /// matched by name: a field that is gone is skipped, a new one keeps its default. Header counts are
-/// validated against the remaining bytes on seekable streams, which <see cref="SaveSlots.Load"/> always
-/// provides.</para>
+/// validated against the remaining bytes on streams that report their length and position, which <see cref="SaveSlots.Load"/> always
+/// provides (its streaming path is forward only).</para>
 /// <para>Hash-based collections (<see cref="Dictionary{TKey,TValue}"/>, <see cref="HashSet{T}"/>) are saved
 /// with their inner layout (order and free slots), and only their hash codes are computed anew – those of
 /// strings and objects differ from process to process – so they enumerate in the same order as before.</para>
