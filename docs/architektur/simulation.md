@@ -238,10 +238,16 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
 - `Persistence/`: `Snapshot` writes the whole object graph via reflection (all fields, private ones too, object identity; type table with
   field names – missing ones skipped, new ones: collections/classes with a parameterless constructor empty, non-nullable references without one →
   incompatible, otherwise default value (not the initialiser!); Dictionary/HashSet with their inner structure, hashes recomputed on loading → the game
-  continues tick-exact, `SaveTests`). Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
-  `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code.
+  continues tick-exact, `SaveTests`). Their layout (`_buckets`/`_entries`/`_count`/`_comparer` and the entry fields) is probed once per closed
+  generic type; a runtime with other internals → rebuild via `Clear` + re-`Add` in slot order (enumeration order preserved, determinism holds);
+  `_count` beyond `_entries` → `InvalidDataException` (damaged); only a runtime without `_entries`/`_count`/`Clear`/`Add`/public `Count` fails
+  as `SaveIncompatibleException`. Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
+  `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code. Reading checks every header
+  count (types, fields, objects, array length, delegate calls/parameters) against the bytes left of a seekable stream (`SaveSlots.Load`
+  decompresses the gzip payload fully into memory first) – a count that cannot fit throws `InvalidDataException` instead of an OOM; the
+  divisors are the wire format's exact minima, a format change must revisit them.
   `SaveSlots.Load` recomputes walkability (`GameMap.RefreshWalkable`; docks from earlier builds). Type names resolved without assembly version;
-  missing type/method → `SaveIncompatibleException`. `SaveLoadFailure.Of`: kind (incompatible/corrupt/unreadable)
+  missing type/method → `SaveIncompatibleException`. `SaveLoadFailure.Of`: kind (incompatible/damaged/unreadable)
   and error code `HS-<kind>-<FNV-hash>`; the title screen shows it in the message box (`ShowLoadFailure`), the console the exception.
   `SaveGame`: world, catalogues, map, sight, client values. `SaveSlots`: 8 slots `slot N.hsav` in `~/.config/homestead/saves`
   (`HOMESTEAD_SAVE_DIR`), header `SaveInfo` (map, people, time, tick) uncompressed, the rest gzip, via a temporary file.
