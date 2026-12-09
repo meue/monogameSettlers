@@ -5,6 +5,10 @@ updates:
     directory: /src/Homestead.Server
     schedule:
       interval: weekly
+    ignore:
+      # The image's .NET version must match TargetFramework in Directory.Build.props: move both together, by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: nuget
     directory: /
     schedule:
