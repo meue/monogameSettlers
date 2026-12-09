@@ -3,7 +3,9 @@
 Game logic without MonoGame, fixed tick rate (`World.TicksPerSecond`). AI: [ki.md](ki.md).
 
 **Determinism** (lockstep multiplayer: every machine simulates the same): randomness only via `new Random(… + World.Seed)`, no clock, no threads,
-no `GetHashCode` in the logic; trigonometric functions only via `DeterministicMath` (Sin/Cos/Atan2 from basic arithmetic – `Math.Sin` & co. come from
+no `GetHashCode` in the logic; the client game also draws its own AI character from `World.Seed` (`GameSetup.RandomFor`, `Draw.OwnAiCharacter`) –
+same seed + same data + same build = the same match, including the client-side draw; trigonometric functions only via `DeterministicMath` (Sin/Cos/Atan2
+from basic arithmetic – `Math.Sin` & co. come from
 the platform's C library); basic arithmetic and `Math.Sqrt` are identical everywhere per IEEE. `WorldChecksum.Of` (FNV-1a over 64-bit words, `Parts` per part, over tick, settlers,
 buildings, piles, map, mana) for desync detection; `DeterminismTests` (AI game on `random:4:mirror:11`, 25 min, checksum per minute) runs in the build
 on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
@@ -21,7 +23,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
   into the part; `Settler.PathIsLeg` → at the end of a leg `World` plans the next. Exact near the target.
   Unreachable command target (sea, other island): nearest reachable point (`PathFinder.NearestReachable`, ring by ring;
   `World.CommandTarget` for soldiers, geologists/scouts/pioneers, priests).
-- `World`/`Settler`: one field per figure, swapping, stepping aside, detours, watchdog pass-through (comment in `World`).
+- `World`/`Settler`: one field per figure, swapping, stepping aside, detours, watchdog pass-through (comment in `World`): freeing the way when blocked
+  (`MoveOffBlocked`) searches stepwise up to radius 48 (12/24/48, rungs clamped to the map size); if it still fails, the `settlerWalledIn` event fires.
   `Settler.StepProgress` in `World.StepUnits`; speed per target field: mountains ×0.8, footpath ×1.2 (`walking` in `production.json`);
   plus soldiers per type `speed` in `military.json` (swordsmen ×1.1, pikemen ×1.05, bowmen ×1); `armor` (pikemen 0.5):
   that much less damage per hit, rounded down, at least 1 (`SoldierStats.Taken`; the AI calculates with `Toughness`).
@@ -94,7 +97,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
     Idle ones (carriers, soldiers, diggers, builders, geologists, scouts, pioneers, the unemployed) step out of the way
     (after `IdleTicks`; soldiers immediately, every tick, with one field of distance).
   - `Geology`: geologists walk like soldiers (spread over free fields); on mountains they search the vicinity `geologists.searchRadius`
-    (nearest free field, tie random), put up signs with raw material and amount.
+    (nearest free field, tie random), put up signs with raw material and amount. Only carriers that can leave their field are converted (walled-in
+    ones stay carriers).
   - Scouts (`Profession.Scout`, graphic `THIEF`): converted/sent like geologists (`Geology.Convert(…, Profession.Scout)`), never search.
     For the other players a carrier of their own (`Settler.IsRevealedTo`), not attacked until an enemy soldier outside comes within
     `scouts.revealRadius` (10) (`Military.RevealScouts`, every tick); once recognised he stays recognised as long as the player sees him
@@ -179,8 +183,8 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
     (`Fighter.PatrolBack`); fights on the way like with a move order, independent attacks continue with the patrol when it ends
     (`EndAttack` keeps `MoveTo`).
   - Combat strength (`CombatStrength`): own land 100%, otherwise a starting value by player count (`startPercent`, measured in the original: 1 → 54%
-    (as there, although pointless), 2 → 50%, 4 → 37%, 8 → 25%, 16 → 14%); plus gold on own land (by land ownership; Egyptians: gold half,
-    gems double), every further percentage point costs according to the combat strength already reached (bands `stepPercent` from 0%,
+    (as there, although pointless), 2 → 50%, 4 → 37%, 8 → 25%, 16 → 14%); plus gold by `BelongsTo` (building piles by owner, loose piles on own land;
+    Egyptians: gold half, gems double), every further percentage point costs according to the combat strength already reached (bands `stepPercent` from 0%,
     `unitsPerPercent`, measured in the original: up to 50% 1.2 bars, from 90% 20; a lower start rises faster), without an upper limit
     (200% = double damage outside; forces the rich to attack). The AI knows all values and evaluates the place of battle.
   - Values: `data/military.json`; territory radii measured from original maps.
