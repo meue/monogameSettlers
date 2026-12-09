@@ -242,10 +242,19 @@ on Linux, Windows (x64) and macOS (ARM), `determinism-compare` compares.
 - `Persistence/`: `Snapshot` writes the whole object graph via reflection (all fields, private ones too, object identity; type table with
   field names – missing ones skipped, new ones: collections/classes with a parameterless constructor empty, non-nullable references without one →
   incompatible, otherwise default value (not the initialiser!); Dictionary/HashSet with their inner structure, hashes recomputed on loading → the game
-  continues tick-exact, `SaveTests`). Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
-  `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code.
+  continues tick-exact, `SaveTests`). Their layout (`_buckets`/`_entries`/`_count`/`_comparer` and the entry fields) is probed once per closed
+  generic type (subclasses included: they resolve to their base); a runtime with other internals → rebuild via re-`Add` in slot order, clearing via `Clear()` when the buckets array is usable,
+  else a `_count`/`_freeCount`/`_freeList` reset whose first `Add` re-initializes storage (enumeration order preserved, determinism holds);
+  `_count` beyond `_entries` → `InvalidDataException` (damaged); only a runtime without `_entries`/`_count`/`Clear`/`Add`/public `Count` fails
+  as `SaveIncompatibleException`. Delegates only with targets in own assemblies (client subscriptions are re-set after loading);
+  `[NonSerialized]` omits; foreign types abort with a path, `JsonElement` as text. New fields need no save code. Reading checks every header
+  count (types, fields, objects, array length, delegate calls/parameters) against the bytes left of a seekable stream (`SaveSlots.Load`:
+  payloads up to 1 MiB into memory as before, larger ones streamed through a counting pass – at most the first 1 MiB retained while
+  counting, then discarded; the streaming read itself holds one ~80 KB buffer; the stream reports length and position, the header
+  checks stay exact) – a count that cannot fit throws `InvalidDataException` instead of an OOM; the
+  divisors are the wire format's exact minima, a format change must revisit them.
   `SaveSlots.Load` recomputes walkability (`GameMap.RefreshWalkable`; docks from earlier builds). Type names resolved without assembly version;
-  missing type/method → `SaveIncompatibleException`. `SaveLoadFailure.Of`: kind (incompatible/corrupt/unreadable)
+  missing type/method → `SaveIncompatibleException`. `SaveLoadFailure.Of`: kind (incompatible/damaged/unreadable)
   and error code `HS-<kind>-<FNV-hash>`; the title screen shows it in the message box (`ShowLoadFailure`), the console the exception.
   `SaveGame`: world, catalogues, map, sight, client values. `SaveSlots`: 8 slots `slot N.hsav` in `~/.config/homestead/saves`
   (`HOMESTEAD_SAVE_DIR`), header `SaveInfo` (map, people, time, tick) uncompressed, the rest gzip, via a temporary file.

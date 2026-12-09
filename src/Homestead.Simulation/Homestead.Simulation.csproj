@@ -5,6 +5,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Homestead.Simulation.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Game data (no original assets): copied next to every program that uses the simulation. -->
     <None Include="../../data/**/*.json" LinkBase="data" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

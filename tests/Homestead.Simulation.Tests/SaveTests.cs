@@ -6,6 +6,7 @@ using Homestead.Simulation.Persistence;
 
 namespace Homestead.Simulation.Tests;
 
+[Collection("SaveSlots")]
 public class SaveTests
 {
     [Fact]
@@ -75,6 +76,33 @@ public class SaveTests
             // The buildings use the definitions of the loaded catalogs: new ones are placed from those.
             foreach (var building in loaded.World.Buildings)
                 Assert.Same(loaded.Catalogs[building.Player].Find(building.Definition.Name), building.Definition);
+        }
+        finally
+        {
+            Directory.Delete(SaveSlots.Directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_slot_over_the_materialize_limit_loads_through_the_streaming_path()
+    {
+        var (world, catalogs, map) = NewGameWithMap();
+        for (int t = 0; t < 60 * World.TicksPerSecond; t++)
+            world.Step();
+        var blob = new string('x', (int)SaveSlots.MaterializeLimit + 65536);
+        SaveSlots.Directory = Path.Combine(Path.GetTempPath(), "homestead-save-test-" + Guid.NewGuid());
+        try
+        {
+            var info = new SaveInfo(map.Name, "Roman", new DateTime(2026, 10, 16, 22, 30, 0), world.Tick);
+            SaveSlots.Save(2, info, new SaveGame { World = world, Catalogs = catalogs, Map = map, Client = { ["blob"] = blob } });
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var loaded = SaveSlots.Load(2);
+            Console.WriteLine($"streaming load {watch.ElapsedMilliseconds} ms");
+            Assert.True(SaveSlots.LastLoadStreamed);
+            Assert.Equal(blob, loaded.Client["blob"]);
+            Assert.Equal(world.Tick, loaded.World.Tick);
+            Assert.Equal(map.Area.Size, loaded.Map.Area.Size);
         }
         finally
         {

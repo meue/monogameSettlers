@@ -16,7 +16,9 @@ namespace Homestead.Simulation.Persistence;
 /// <para>Format: a type table (name and, for classes and structs, the fields by name with their types),
 /// an object table (type and shape of every object: array length, delegate targets), then the contents.
 /// Reading creates every object first and fills them after, so references in any direction work. Fields are
-/// matched by name: a field that is gone is skipped, a new one keeps its default.</para>
+/// matched by name: a field that is gone is skipped, a new one keeps its default. Header counts are
+/// validated against the remaining bytes on streams that report their length and position, which <see cref="SaveSlots.Load"/> always
+/// provides (its streaming path is forward only).</para>
 /// <para>Hash-based collections (<see cref="Dictionary{TKey,TValue}"/>, <see cref="HashSet{T}"/>) are saved
 /// with their inner layout (order and free slots), and only their hash codes are computed anew – those of
 /// strings and objects differ from process to process – so they enumerate in the same order as before.</para>
@@ -35,6 +37,60 @@ public static partial class Snapshot
         ["Homestead.Simulation", "Homestead.Assets", "System.Private.CoreLib", "System.Collections", "System.Linq", "System.Runtime"];
 
     private static readonly Dictionary<Type, FieldInfo[]> Layouts = new();
+
+    private static readonly Dictionary<Type, HashLayout> HashLayouts = new();
+
+    /// <summary>Test hook: hash collections load through the rebuild path (an untouched empty one still short-circuits); harmless if left on during other loads.</summary>
+    internal static bool ForceRebuild;
+
+    private sealed record HashLayout(
+        FieldInfo? Buckets, FieldInfo? Entries, FieldInfo? Count, FieldInfo? FreeCount, FieldInfo? FreeList, FieldInfo? Comparer,
+        FieldInfo? Hash, FieldInfo? Next, FieldInfo? Key, MethodInfo? Clear, MethodInfo? Add,
+        PropertyInfo? PublicCount, Func<object, object?[]> Extract);
+
+    /// <summary>The internals of one closed hash-collection type of the current runtime, probed once; fields may be missing.</summary>
+    private static HashLayout Probe(Type type)
+    {
+        lock (HashLayouts)
+        {
+            if (HashLayouts.TryGetValue(type, out var known))
+                return known;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var buckets = type.GetField("_buckets", flags);
+            var entries = type.GetField("_entries", flags);
+            var count = type.GetField("_count", flags);
+            var freeCount = type.GetField("_freeCount", flags);
+            var freeList = type.GetField("_freeList", flags);
+            var comparer = type.GetField("_comparer", flags);
+            FieldInfo? hash = null;
+            FieldInfo? next = null;
+            FieldInfo? key = null;
+            if (entries is not null)
+            {
+                // the field's element type, not the value's: works when the array itself is null
+                var entryFields = entries.FieldType.GetElementType()?.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                hash = entryFields?.FirstOrDefault(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
+                next = entryFields?.FirstOrDefault(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
+                key = entryFields?.FirstOrDefault(f => f.Name is "key" or "Value");
+            }
+            var clear = type.GetMethod("Clear", Type.EmptyTypes);
+            var publicCount = type.GetProperty("Count");
+            var generic = type.GetGenericArguments();
+            MethodInfo? add = null;
+            Func<object, object?[]> extract = item => [item];
+            if (type.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                add = type.GetMethod("Add", new[] { generic[0], generic[1] });
+                var pair = typeof(KeyValuePair<,>).MakeGenericType(generic);
+                extract = item => [pair.GetProperty("Key")!.GetValue(item), pair.GetProperty("Value")!.GetValue(item)];
+            }
+            else if (type.GetGenericTypeDefinition() == typeof(HashSet<>))
+                add = type.GetMethod("Add", new[] { generic[0] });
+            var layout = new HashLayout(buckets, entries, count, freeCount, freeList, comparer, hash, next, key, clear, add, publicCount, extract);
+            HashLayouts[type] = layout;
+            return layout;
+        }
+    }
 
     /// <summary>The fields saved for a class or struct: all instance fields up the hierarchy, base first.</summary>
     private static FieldInfo[] LayoutOf(Type type)
@@ -375,7 +431,7 @@ public static partial class Snapshot
 
         public object Run()
         {
-            int typeCount = _input.ReadInt32();
+            int typeCount = ReadCount(3, "type count");
             _types = new SavedType[typeCount];
             for (int i = 0; i < typeCount; i++)
             {
@@ -385,7 +441,7 @@ public static partial class Snapshot
                 (string, int)[]? fields = null;
                 if (_input.ReadBoolean())
                 {
-                    fields = new (string, int)[_input.ReadInt32()];
+                    fields = new (string, int)[ReadCount(6, "field count")];
                     for (int f = 0; f < fields.Length; f++)
                         fields[f] = (_input.ReadString(), _input.ReadInt32());
                 }
@@ -393,7 +449,7 @@ public static partial class Snapshot
             }
 
             // Every object, empty; delegates once their targets exist.
-            int objectCount = _input.ReadInt32();
+            int objectCount = ReadCount(5, "object count");
             _objects = new object?[objectCount];
             var delegates = new List<(int Id, Type Type, List<MethodInfo> Methods)>();
             for (int id = 0; id < objectCount; id++)
@@ -403,16 +459,16 @@ public static partial class Snapshot
                 switch (kind)
                 {
                     case KindArray:
-                        _objects[id] = Array.CreateInstance(type.GetElementType()!, _input.ReadInt32());
+                        _objects[id] = Array.CreateInstance(type.GetElementType()!, ReadCount(1, "array length"));
                         break;
                     case KindDelegate:
-                        int calls = _input.ReadInt32();
+                        int calls = ReadCount(11, "delegate call count");
                         var methods = new List<MethodInfo>();
                         for (int c = 0; c < calls; c++)
                         {
                             var declaring = Resolve(_input.ReadInt32());
                             string name = _input.ReadString();
-                            var parameters = new Type[_input.ReadInt32()];
+                            var parameters = new Type[ReadCount(4, "delegate parameter count")];
                             for (int p = 0; p < parameters.Length; p++)
                                 parameters[p] = Resolve(_input.ReadInt32());
                             bool isStatic = _input.ReadBoolean();
@@ -451,6 +507,19 @@ public static partial class Snapshot
             foreach (var collection in hashed)
                 Rehash(collection);
             return root!;
+        }
+
+        /// <summary>A count that cannot fit into the bytes left cannot come from a save we wrote: fail instead of allocating.</summary>
+        private int ReadCount(int minBytesEach, string what)
+        {
+            int count = _input.ReadInt32();
+            var stream = _input.BaseStream;
+            long remaining = stream.CanSeek ? stream.Length - stream.Position : -1;
+            if (count < 0 || (remaining >= 0 && (long)count * minBytesEach > remaining))
+                throw new InvalidDataException(remaining >= 0
+                    ? $"Implausible {what} {count} for the remaining {remaining} bytes."
+                    : $"Implausible {what} {count}.");
+            return count;
         }
 
         [GeneratedRegex(@", (Version|Culture|PublicKeyToken)=[^,\]]*")]
@@ -649,29 +718,42 @@ public static partial class Snapshot
             ReadFields(obj, obj.GetType());
         }
 
-        private static bool IsHashed(Type type) =>
-            type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Dictionary<,>) || type.GetGenericTypeDefinition() == typeof(HashSet<>));
+        /// <summary>The closed generic hash collection a type derives from, or null: a subclass resolves to its base.</summary>
+        private static Type? HashBaseOf(Type type)
+        {
+            for (var t = type; t is not null; t = t.BaseType)
+                if (t.IsGenericType && (t.GetGenericTypeDefinition() == typeof(Dictionary<,>) || t.GetGenericTypeDefinition() == typeof(HashSet<>)))
+                    return t;
+            return null;
+        }
 
-        /// <summary>
-        /// Computes the hash codes of a dictionary or hash set anew and rebuilds its buckets; the entries keep
-        /// their slots (and so their order), free slots stay free.
-        /// </summary>
+        private static bool IsHashed(Type type) => HashBaseOf(type) is not null;
+
+        /// <summary>Recomputes hash codes and bucket chains in place (entries keep their slots and order); on a
+        /// runtime layout the fast path cannot trust, the collection is rebuilt from its entries instead.</summary>
         private static void Rehash(object collection)
         {
             var type = collection.GetType();
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var buckets = (int[]?)type.GetField("_buckets", flags)!.GetValue(collection);
-            if (buckets is null)
+            var hashBase = HashBaseOf(type) ?? type;
+            var layout = Probe(hashBase);
+            if (layout.Entries is null || layout.Count is null || layout.Clear is null || layout.Add is null
+                || layout.PublicCount is null)
+                throw new SaveIncompatibleException($"The runtime does not expose the internals of {hashBase} (via {type}) needed to restore hash collections.");
+            var entries = layout.Entries.GetValue(collection) as Array;
+            var count = layout.Count.GetValue(collection) as int?;
+            if (count is int claimed && (claimed < 0 || claimed > (entries?.Length ?? 0)))
+                throw new InvalidDataException($"A saved hash collection claims {claimed} of {entries?.Length ?? 0} entries.");
+            var buckets = layout.Buckets?.GetValue(collection) as int[]; // wrong element type or null: unusable
+            if (ForceRebuild || buckets is null || buckets.Length == 0 || entries is null || count is null
+                || layout.Hash is null || layout.Next is null || layout.Key is null)
+            {
+                if (buckets is null && count is 0)
+                    return; // the normal empty collection, untouched
+                Rebuild(collection, layout);
                 return;
-            var entries = (Array)type.GetField("_entries", flags)!.GetValue(collection)!;
-            int count = (int)type.GetField("_count", flags)!.GetValue(collection)!;
-            var comparer = type.GetField("_comparer", flags)!.GetValue(collection);
-            var entryType = entries.GetType().GetElementType()!;
-            var entryFields = entryType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            var hashField = entryFields.First(f => f.Name.Equals("hashCode", StringComparison.OrdinalIgnoreCase));
-            var nextField = entryFields.First(f => f.Name.Equals("next", StringComparison.OrdinalIgnoreCase));
-            var keyField = entryFields.First(f => f.Name is "key" or "Value");
-            var keyType = keyField.FieldType;
+            }
+            var comparer = layout.Comparer?.GetValue(collection);
+            var keyType = layout.Key.FieldType;
             var hashOf = comparer is null ? null
                 : comparer is IEqualityComparer plain ? (Func<object?, int>)(k => k is null ? 0 : plain.GetHashCode(k))
                 : GenericHash(comparer, keyType);
@@ -679,16 +761,42 @@ public static partial class Snapshot
             for (int i = 0; i < count; i++)
             {
                 object entry = entries.GetValue(i)!;
-                if ((int)nextField.GetValue(entry)! < -1)
+                if ((int)layout.Next.GetValue(entry)! < -1)
                     continue; // a free slot
-                var key = keyField.GetValue(entry);
+                var key = layout.Key.GetValue(entry);
                 uint hash = (uint)(hashOf is null ? key!.GetHashCode() : hashOf(key));
                 int bucket = (int)(hash % (uint)buckets.Length);
-                hashField.SetValue(entry, hashField.FieldType == typeof(uint) ? hash : (object)(int)hash);
-                nextField.SetValue(entry, buckets[bucket] - 1);
+                layout.Hash.SetValue(entry, layout.Hash.FieldType == typeof(uint) ? hash : (object)(int)hash);
+                layout.Next.SetValue(entry, buckets[bucket] - 1);
                 entries.SetValue(entry, i);
                 buckets[bucket] = i + 1;
             }
+        }
+
+        private static void Rebuild(object collection, HashLayout layout)
+        {
+            var expected = -1;
+            if (layout.Count!.GetValue(collection) is int count && layout.FreeCount?.GetValue(collection) is int free)
+                expected = count - free;
+            var arguments = new List<object?[]>();
+            foreach (var item in (IEnumerable)collection) // slot order; buckets are never consulted
+                arguments.Add(layout.Extract(item));
+            if (expected >= 0 && arguments.Count != expected)
+                throw new InvalidDataException($"A saved hash collection holds {arguments.Count} of {expected} entries.");
+            if (layout.Buckets?.GetValue(collection) is null)
+            {
+                // Clear() Array.Clears the null buckets; the first Add re-initializes storage but not the counters
+                layout.Count!.SetValue(collection, 0);
+                layout.FreeCount?.SetValue(collection, 0);
+                layout.FreeList?.SetValue(collection, -1);
+            }
+            else
+                layout.Clear!.Invoke(collection, null);
+            foreach (var argument in arguments)
+                layout.Add!.Invoke(collection, argument); // null or duplicate keys throw, and become Damaged
+            int kept = (int)layout.PublicCount!.GetValue(collection)!;
+            if (kept != arguments.Count)
+                throw new InvalidDataException($"A rebuilt hash collection kept {kept} of {arguments.Count} entries.");
         }
 
         private static Func<object?, int> GenericHash(object comparer, Type keyType)

@@ -38,6 +38,12 @@ public static class SaveSlots
     private const string Magic = "HSAV";
     private const int Version = 1;
 
+    /// <summary>Payloads up to this size load from memory, larger ones stream.</summary>
+    internal const long MaterializeLimit = 1 << 20;
+
+    /// <summary>Test bookkeeping: whether the last Load served the payload through the streaming wrapper (true) or a materialized MemoryStream (false).</summary>
+    internal static bool LastLoadStreamed;
+
     /// <summary>Where the slots are; <c>HOMESTEAD_SAVE_DIR</c> moves them (test runs).</summary>
     public static string Directory { get; set; } = Environment.GetEnvironmentVariable("HOMESTEAD_SAVE_DIR") ?? Path.Combine(OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "homestead")
@@ -89,13 +95,84 @@ public static class SaveSlots
     {
         using var file = File.OpenRead(PathOf(slot));
         ReadHeader(new BinaryReader(file));
-        using var compressed = new GZipStream(file, CompressionMode.Decompress);
-        using var buffered = new BufferedStream(compressed, 1 << 16);
-        var game = Snapshot.Read<SaveGame>(buffered);
+        long payloadStart = file.Position;
+        long total = 0;
+        var chunks = new List<byte[]>();
+        // To EOF, so a corrupt payload fails here on the gzip CRC like the old CopyTo. leaveOpen: the file must survive for the streaming path.
+        using (var counted = new GZipStream(file, CompressionMode.Decompress, leaveOpen: true))
+        {
+            var buffer = new byte[80 * 1024];
+            int read;
+            while ((read = counted.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total <= MaterializeLimit)
+                    chunks.Add(buffer[..read]);
+                else
+                    chunks.Clear();
+            }
+        }
+        LastLoadStreamed = total > MaterializeLimit;
+        SaveGame game;
+        if (LastLoadStreamed)
+        {
+            file.Position = payloadStart;
+            using var payload = new PayloadStream(new GZipStream(file, CompressionMode.Decompress, leaveOpen: true), total);
+            game = Snapshot.Read<SaveGame>(payload);
+        }
+        else
+        {
+            var bytes = new byte[total];
+            var copied = 0;
+            foreach (var chunk in chunks)
+            {
+                Buffer.BlockCopy(chunk, 0, bytes, copied, chunk.Length);
+                copied += chunk.Length;
+            }
+            // Seekable, so the reader can check header counts against the bytes left.
+            using var decompressed = new MemoryStream(bytes);
+            game = Snapshot.Read<SaveGame>(decompressed);
+        }
         // Walkability is derived: a game saved by a build with other rules (e.g. before piers could be walked on) follows these.
         game.World.Map?.RefreshWalkable();
         game.World.Magic.FollowRules();
         return game;
+    }
+
+    /// <summary>
+    /// Forward only: reports length and position (the reader's count caps use them), seeks and writes are refused —
+    /// the read path is verified forward-only.
+    /// </summary>
+    private sealed class PayloadStream(GZipStream inner, long length) : Stream
+    {
+        private const string ForwardOnlyMessage = "The streamed save payload is forward-only; the reader must not seek or rewind.";
+
+        private long _served;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => length;
+        public override long Position { get => _served; set => throw new NotSupportedException(ForwardOnlyMessage); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = inner.Read(buffer, offset, count);
+            _served += read;
+            return read;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException(ForwardOnlyMessage);
+        public override void SetLength(long value) => throw new NotSupportedException(ForwardOnlyMessage);
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException(ForwardOnlyMessage);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static SaveInfo ReadHeader(BinaryReader reader)
