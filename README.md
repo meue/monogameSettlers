@@ -114,7 +114,7 @@ In short: the *program* is 100 % our own, the *content* is 100 % yours – from 
 
 ## Getting started
 
-You need your own copy of "The Settlers III" – and .NET 9 only to build it yourself.
+You need your own copy of "The Settlers III" – and .NET 11 only to build it yourself.
 
 ### Getting the original game
 
@@ -154,7 +154,7 @@ from there, never copied. The folder is stored as `gameDirectory` in `~/.config/
 
 ```sh
 dotnet build Homestead.sln -c Release
-dotnet src/Homestead.Client/bin/Release/net9.0/Homestead.Client.dll
+dotnet src/Homestead.Client/bin/Release/net11.0/Homestead.Client.dll
 ```
 
 The campaign videos (Indeo 5) are decoded by [ffmpeg](https://ffmpeg.org), if it is installed (on the `PATH`, next to

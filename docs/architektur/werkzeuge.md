@@ -1,6 +1,6 @@
 # Tools (`tools/`)
 
-- `tools/Homestead.Arena` – AI against AI without a window: `dotnet tools/Homestead.Arena/bin/Release/net9.0/Homestead.Arena.dll
+- `tools/Homestead.Arena` – AI against AI without a window: `dotnet tools/Homestead.Arena/bin/Release/net11.0/Homestead.Arena.dll
   [map… | S3QOTA/MIS_M/Z/Z10.MAP | random:4:mirror:7] [--all] [--minutes 30] [--every 5] [--peoples amazon,asian] [--characters ,general] [--seed 1] [--log] [--notes] [--profile]
   [--until-decided] [--csv <file>]`. Maps by name (under `Map/`) or by path in the installation (missions);
   trait decisions immediately (all of them with `--notes`); `--profile`: ms per tick and part (`World.StepProfile`);

@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
       - name: Build
         run: dotnet build Homestead.sln -c Release
       # Tests with the original maps pass unchecked without an installation.
@@ -54,7 +54,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
       - name: Checksums
         shell: bash
         env:
@@ -112,7 +112,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 11.0.x
       - name: Version
         id: version
         run: echo "version=$(dotnet msbuild src/Homestead.Client/Homestead.Client.csproj -restore -t:MinVer -getProperty:MinVerVersion -p:Configuration=Release)" >> "$GITHUB_OUTPUT"

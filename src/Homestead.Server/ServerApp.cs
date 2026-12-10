@@ -51,7 +51,7 @@ public static class ServerApp
             // The proxy's own entry counts: it comes last, what a client wrote stands before it. No list of proxies: the
             // setting says there is one, and it alone can reach this server.
             var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor, ForwardLimit = 1 };
-            forwarded.KnownNetworks.Clear();
+            forwarded.KnownIPNetworks.Clear();
             forwarded.KnownProxies.Clear();
             app.UseForwardedHeaders(forwarded);
         }

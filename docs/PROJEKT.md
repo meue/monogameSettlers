@@ -6,7 +6,7 @@ Motivation: the original is buggy and has not been developed further for a long 
 several times over (original, Collector's Edition, GOG, among others).
 
 ## Framework conditions
-- **Engine:** MonoGame (C#, .NET 9)
+- **Engine:** MonoGame (C#, .NET 11)
 - **Single player and lockstep multiplayer** over the network (merged into `main` via #9): mixed human/AI games,
   self-hosted relay server as a Docker image; no pause or reconnecting yet – details: [MULTIPLAYER.md](MULTIPLAYER.md)
 - **Open source** (MIT, [LICENSE.md](../LICENSE.md)), a non-commercial fan project; rules for contributors: [CONTRIBUTING.md](../CONTRIBUTING.md)
