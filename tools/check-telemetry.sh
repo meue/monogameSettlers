@@ -9,12 +9,12 @@
 # device identifier from being created at all - so "no artifacts" means nothing was ever queued to send.
 # (On Windows the backend is ETW, which the variable does not cover; run this check on Linux or macOS.)
 #
-# Usage: tools/check-telemetry.sh [binary]   (default: src/Homestead.Client/bin/Release/net9.0/Homestead.Client)
+# Usage: tools/check-telemetry.sh [binary]   (default: src/Homestead.Client/bin/Release/net11.0/Homestead.Client)
 # Needs: HOMESTEAD_GAME_DIR pointing at a Settlers III installation, dotnet for a default build.
 set -euo pipefail
 
-binary=${1:-src/Homestead.Client/bin/Release/net9.0/Homestead.Client}
-if [ ! -x "$binary" ] && [ "$binary" = "src/Homestead.Client/bin/Release/net9.0/Homestead.Client" ]; then
+binary=${1:-src/Homestead.Client/bin/Release/net11.0/Homestead.Client}
+if [ ! -x "$binary" ] && [ "$binary" = "src/Homestead.Client/bin/Release/net11.0/Homestead.Client" ]; then
     echo "building the client (pass a binary path to check a specific build)..."
     dotnet build src/Homestead.Client/Homestead.Client.csproj -c Release
 fi
@@ -38,12 +38,12 @@ EOF
 echo "running the game (offscreen capture, feature on) under HOME=$home ..."
 # STATS ends the run early; the session init, the warm-up worker and the exit path have all run by then.
 # A framework-dependent apphost may need help finding the runtime under the redirected HOME: point DOTNET_ROOT
-# at the dotnet on PATH, and roll forward only where no 9.x runtime is installed (a dotnet 10 machine can
-# still run the net9.0 app). Self-contained binaries ignore both.
+# at the dotnet on PATH, and roll forward only where no 11.x runtime is installed (a dotnet 12 machine can
+# still run the net11.0 app). Self-contained binaries ignore both.
 game_env=(env -u ORT_DISABLE_TELEMETRY HOME="$home" HOMESTEAD_CAPTURE_EVERY=999999 HOMESTEAD_CAPTURE_STATS=120)
 if command -v dotnet >/dev/null 2>&1; then
     game_env+=("DOTNET_ROOT=$(dirname "$(realpath "$(command -v dotnet)")")/../libexec")
-    dotnet --list-runtimes 2>/dev/null | grep -q "^Microsoft.NETCore.App 9\." || game_env+=("DOTNET_ROLL_FORWARD=Major")
+    dotnet --list-runtimes 2>/dev/null | grep -q "^Microsoft.NETCore.App 11\." || game_env+=("DOTNET_ROLL_FORWARD=Major")
 fi
 "${game_env[@]}" "$binary" --capture "$home/capture" > "$home/run.log" 2>&1 || {
     echo "the game itself failed (see $home/run.log):" >&2

@@ -9,4 +9,4 @@ echo "In the game: localhost:$port, from other computers:"
 for ip in $(hostname -I 2>/dev/null); do
   case "$ip" in *:*|172.17.*) ;; *) echo "  $ip:$port" ;; esac # IPv4 only, no Docker bridge
 done
-ASPNETCORE_URLS="http://0.0.0.0:$port" exec dotnet src/Homestead.Server/bin/Release/net9.0/Homestead.Server.dll
+ASPNETCORE_URLS="http://0.0.0.0:$port" exec dotnet src/Homestead.Server/bin/Release/net11.0/Homestead.Server.dll
